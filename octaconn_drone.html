@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>OCTACONN — Drone</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: sans-serif;
+      background: #111;
+      color: #eee;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 1.5rem 1rem;
+    }
+    #header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      max-width: 480px;
+      margin-bottom: 0.75rem;
+    }
+    #title {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: 2px;
+      color: #fff;
+    }
+    #ble-btn {
+      font-size: 13px;
+      padding: 7px 16px;
+      border-radius: 8px;
+      border: 1px solid #444;
+      background: #222;
+      color: #ccc;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    #ble-btn.connected {
+      background: #1a3a1a;
+      color: #4caf50;
+      border-color: #4caf50;
+    }
+    #status {
+      font-size: 12px;
+      color: #888;
+      text-align: center;
+      margin-bottom: 1.25rem;
+      min-height: 18px;
+      width: 100%;
+      max-width: 480px;
+    }
+    #joystick-area {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      width: 100%;
+      max-width: 480px;
+      margin-bottom: 1.25rem;
+    }
+    .joy-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      flex: 1;
+    }
+    .joy-label {
+      font-size: 12px;
+      color: #aaa;
+      font-weight: 500;
+      letter-spacing: 1px;
+    }
+    .joy-sublabel {
+      font-size: 11px;
+      color: #666;
+    }
+    canvas.joystick {
+      border-radius: 50%;
+      border: 1px solid #333;
+      background: #1a1a1a;
+      touch-action: none;
+      display: block;
+    }
+    #values {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      width: 100%;
+      max-width: 480px;
+      margin-bottom: 1.25rem;
+    }
+    .val-card {
+      background: #1a1a1a;
+      border: 1px solid #2a2a2a;
+      border-radius: 8px;
+      padding: 10px 6px;
+      text-align: center;
+    }
+    .val-label {
+      font-size: 11px;
+      color: #666;
+      margin-bottom: 4px;
+    }
+    .val-num {
+      font-size: 18px;
+      font-weight: 600;
+      color: #fff;
+    }
+    #stop-btn {
+      width: 100%;
+      max-width: 480px;
+      padding: 14px;
+      border-radius: 10px;
+      border: 1px solid #c0392b;
+      background: #1a0a0a;
+      color: #e74c3c;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+      letter-spacing: 2px;
+      transition: background 0.15s;
+    }
+    #stop-btn:active {
+      background: #2a0a0a;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="header">
+    <span id="title">OCTACONN — DRONE</span>
+    <button id="ble-btn" onclick="toggleBLE()">BLE Bağlan</button>
+  </div>
+
+  <div id="status">Bağlantı bekleniyor...</div>
+
+  <div id="joystick-area">
+    <div class="joy-wrap">
+      <div class="joy-label">SOL</div>
+      <canvas class="joystick" id="joyL" width="150" height="150"></canvas>
+      <div class="joy-sublabel">Throttle / Yaw</div>
+    </div>
+    <div class="joy-wrap">
+      <div class="joy-label">SAĞ</div>
+      <canvas class="joystick" id="joyR" width="150" height="150"></canvas>
+      <div class="joy-sublabel">Pitch / Roll</div>
+    </div>
+  </div>
+
+  <div id="values">
+    <div class="val-card"><div class="val-label">Throttle</div><div class="val-num" id="v-thr">0</div></div>
+    <div class="val-card"><div class="val-label">Yaw</div><div class="val-num" id="v-yaw">0</div></div>
+    <div class="val-card"><div class="val-label">Pitch</div><div class="val-num" id="v-pit">0</div></div>
+    <div class="val-card"><div class="val-label">Roll</div><div class="val-num" id="v-rol">0</div></div>
+  </div>
+
+  <button id="stop-btn" onclick="emergencyStop()">ACIL DUR</button>
+
+  <script>
+    const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+    const CHAR_UUID    = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+
+    let bleDevice = null, bleChar = null, connected = false;
+
+    async function toggleBLE() {
+      if (connected) {
+        bleDevice && bleDevice.gatt.disconnect();
+        return;
+      }
+      try {
+        setStatus('Cihaz aranıyor...');
+        bleDevice = await navigator.bluetooth.requestDevice({
+          filters: [{ name: 'OCTACONN_DRONE' }],
+          optionalServices: [SERVICE_UUID]
+        });
+        bleDevice.addEventListener('gattserverdisconnected', onDisconnect);
+        const server  = await bleDevice.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE_UUID);
+        bleChar = await service.getCharacteristic(CHAR_UUID);
+        connected = true;
+        document.getElementById('ble-btn').textContent = 'Bağlı — Kes';
+        document.getElementById('ble-btn').classList.add('connected');
+        setStatus('OCTACONN_DRONE bağlandı ✓');
+      } catch(e) {
+        setStatus('Hata: ' + e.message);
+      }
+    }
+
+    function onDisconnect() {
+      connected = false; bleChar = null;
+      document.getElementById('ble-btn').textContent = 'BLE Bağlan';
+      document.getElementById('ble-btn').classList.remove('connected');
+      setStatus('Bağlantı kesildi');
+    }
+
+    function setStatus(msg) {
+      document.getElementById('status').textContent = msg;
+    }
+
+    async function sendCommand(t, y, p, r) {
+      if (!bleChar) return;
+      const msg = `T${t}Y${y}P${p}R${r}`;
+      try {
+        await bleChar.writeValue(new TextEncoder().encode(msg));
+      } catch(e) {}
+    }
+
+    function emergencyStop() {
+      throttle = 0; yaw = 0; pitch = 0; roll = 0;
+      updateDisplays();
+      sendCommand(0, 0, 0, 0);
+    }
+
+    let throttle = 0, yaw = 0, pitch = 0, roll = 0;
+
+    function updateDisplays() {
+      document.getElementById('v-thr').textContent = Math.round(throttle);
+      document.getElementById('v-yaw').textContent = Math.round(yaw);
+      document.getElementById('v-pit').textContent = Math.round(pitch);
+      document.getElementById('v-rol').textContent = Math.round(roll);
+    }
+
+    function makeJoystick(canvasId, onMove) {
+      const canvas = document.getElementById(canvasId);
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width, H = canvas.height;
+      const cx = W / 2, cy = H / 2;
+      const R = W / 2 - 12, r = 24;
+      let stickX = cx, stickY = cy, active = false;
+
+      function draw() {
+        ctx.clearRect(0, 0, W, H);
+        ctx.beginPath();
+        ctx.arc(cx, cy, R, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R);
+        ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy);
+        ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(stickX, stickY, r, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(100, 80, 220, 0.85)';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(stickX, stickY, r - 6, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(140, 120, 255, 0.4)';
+        ctx.fill();
+      }
+
+      function getPos(e) {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = W / rect.width;
+        const scaleY = H / rect.height;
+        const cl = e.touches ? e.touches[0] : e;
+        return {
+          x: (cl.clientX - rect.left) * scaleX,
+          y: (cl.clientY - rect.top) * scaleY
+        };
+      }
+
+      function move(pos) {
+        let dx = pos.x - cx, dy = pos.y - cy;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist > R) { dx = dx / dist * R; dy = dy / dist * R; }
+        stickX = cx + dx; stickY = cy + dy;
+        const nx = Math.round(dx / R * 100);
+        const ny = Math.round(-dy / R * 100);
+        onMove(nx, ny);
+        updateDisplays();
+        sendCommand(Math.round(throttle), Math.round(yaw), Math.round(pitch), Math.round(roll));
+        draw();
+      }
+
+      function release() {
+        active = false;
+        stickX = cx; stickY = cy;
+        onMove(0, 0);
+        updateDisplays();
+        sendCommand(Math.round(throttle), Math.round(yaw), Math.round(pitch), Math.round(roll));
+        draw();
+      }
+
+      canvas.addEventListener('mousedown',  e => { active = true; move(getPos(e)); });
+      canvas.addEventListener('mousemove',  e => { if (active) move(getPos(e)); });
+      canvas.addEventListener('mouseup',    release);
+      canvas.addEventListener('mouseleave', release);
+      canvas.addEventListener('touchstart', e => { e.preventDefault(); active = true; move(getPos(e)); }, { passive: false });
+      canvas.addEventListener('touchmove',  e => { e.preventDefault(); if (active) move(getPos(e)); }, { passive: false });
+      canvas.addEventListener('touchend',   release);
+
+      draw();
+    }
+
+    makeJoystick('joyL', (x, y) => { yaw = x; throttle = y; });
+    makeJoystick('joyR', (x, y) => { roll = x; pitch = y; });
+  </script>
+</body>
+</html>
